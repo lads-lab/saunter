@@ -1,0 +1,4 @@
+11/14/26: 
+- Began doing some basic testing with OSMnx and Overpass API in Jupyter. Noticed that the public endpoint is congested and probably should take a different approach. 
+- Investigated how complex self-hosting will be. End goal is a web service (probably running on saunter.campbellbjoseph.com or something). Load city bundle, pass city start point, time. Reverse proxy to protect backend. 
+- Estimated total time: 150hrs
