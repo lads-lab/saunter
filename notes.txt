@@ -13,3 +13,9 @@
     - Begin working on the actual algorithm for creating the path around the town
     - Package this into single API call
     - Offload data/ onto server instead of local hosting
+
+11/27/26:
+- Added pois_scoring() 
+- Fixed issue with people being assigned to monuments
+- Still need to address duplicates
+- 

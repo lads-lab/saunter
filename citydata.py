@@ -1,10 +1,23 @@
 import json, re, shutil, subprocess
 from pathlib import Path
 
+import time
+from urllib.parse import quote
+import numpy as np
+import requests
+
+import re
+from math import radians, sin, cos, asin, sqrt
+
 import geopandas as gpd
 import networkx as nx
 import osmnx as ox
 from shapely.geometry import shape
+
+HEADERS = {"User-Agent": "walking-route-planner/0.1 (personal project; your-email@example.com)"}
+CACHE = Path("data/wiki_cache.json")
+NON_WP = {"commonswiki", "specieswiki", "metawiki", "wikidatawiki", "mediawikiwiki",
+          "foundationwiki", "incubatorwiki"}
 
 DATA = Path("data")
 EXTRACTS = DATA / "extracts"
@@ -31,6 +44,8 @@ _EXCLUDE_IF_MATCHES = {
     "sidewalk:left": "separate", "sidewalk:right": "separate",
 }
 
+SPARQL = "https://query.wikidata.org/sparql"
+BAD_TYPES = {"Q5"}
 
 def _vals(v):
     return v if isinstance(v, list) else [v]
@@ -123,3 +138,128 @@ def load_city(place, pbf=None, force=False):
 
     return G, pois
 
+
+def _load_cache():
+    return json.loads(CACHE.read_text()) if CACHE.exists() else {}
+
+
+def _save_cache(cache):
+    CACHE.parent.mkdir(parents=True, exist_ok=True)
+    CACHE.write_text(json.dumps(cache))
+
+
+def wikidata_stats(qids):
+    """{qid: {"sitelinks": n_wikipedia_editions, "enwiki": title or None}}"""
+    cache = _load_cache()
+    todo = [q for q in set(qids) if q not in cache]
+    for i in range(0, len(todo), 50):
+        chunk = todo[i:i + 50]
+        r = requests.get("https://www.wikidata.org/w/api.php", headers=HEADERS, timeout=30, params={
+            "action": "wbgetentities", "ids": "|".join(chunk),
+            "props": "sitelinks", "format": "json"})
+        r.raise_for_status()
+        for q, ent in r.json().get("entities", {}).items():
+            sl = ent.get("sitelinks", {})
+            wp = [k for k in sl if k.endswith("wiki") and k not in NON_WP]
+            cache[q] = {"sitelinks": len(wp), "enwiki": sl.get("enwiki", {}).get("title")}
+        time.sleep(0.2)
+    _save_cache(cache)
+    return {q: cache[q] for q in qids if q in cache}
+
+
+def enwiki_views(title, start="20251101", end="20261031"):
+    """Total English Wikipedia views (human traffic) over the date range."""
+    cache = _load_cache()
+    key = f"views:{title}"
+    if key in cache:
+        return cache[key]
+    url = ("https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/"
+           f"en.wikipedia/all-access/user/{quote(title.replace(' ', '_'), safe='')}"
+           f"/monthly/{start}/{end}")
+    r = requests.get(url, headers=HEADERS, timeout=30)
+    views = 0 if r.status_code == 404 else sum(i["views"] for i in r.json()["items"])
+    if r.status_code not in (200, 404):
+        r.raise_for_status()
+    cache[key] = views
+    _save_cache(cache)
+    time.sleep(0.05)
+    return views
+
+def pois_scoring(G, pois):
+    pts = pois.geometry.representative_point()
+    pois["lon"], pois["lat"] = pts.x, pts.y
+    pois["node"] = ox.distance.nearest_nodes(G, pois["lon"].values, pois["lat"].values)
+    pois = pois.drop_duplicates("node").reset_index() 
+    has = lambda col: pois[col].notna() if col in pois else False
+    pois = pois[has("name")]
+
+    qids = pois["wikidata"].dropna().unique().tolist() if "wikidata" in pois else []
+    # stats = wikidata_stats(qids)
+    info = wikidata_types(qids)
+    def wikidata_ok(row, max_km=3.0):
+        q = row.get("wikidata")
+        i = info.get(q) if isinstance(q, str) else None
+        if i is None:
+            return False
+        if set(i["types"]) & BAD_TYPES:
+            return False                          # points at a person, not a place
+        if i["coord"] and haversine_km(row["lat"], row["lon"], *i["coord"]) > max_km:
+            return False                          # Wikidata says it's somewhere else
+        return True
+
+    # print(stats)
+    pois["wd_ok"] = pois.apply(wikidata_ok, axis=1)
+    stats = wikidata_stats(pois.loc[pois.wd_ok, "wikidata"].tolist())
+    pois["sitelinks"] = pois["wikidata"].map(lambda q: stats.get(q, {}).get("sitelinks", 0)).where(pois.wd_ok, 0)
+    pois["enwiki"] = pois["wikidata"].map(lambda q: stats.get(q, {}).get("enwiki")).where(pois.wd_ok)
+    pois["views"] = pois["enwiki"].map(lambda t: enwiki_views(t) if isinstance(t, str) else 0)
+    pois["score"] = 1 + np.log1p(pois["sitelinks"]) + 0.5 * np.log10(1 + pois["views"])
+
+    
+    # pois["sitelinks"] = pois["wikidata"].map(lambda q: stats.get(q, {}).get("sitelinks", 0))
+    # pois["enwiki"] = pois["wikidata"].map(lambda q: stats.get(q, {}).get("enwiki"))
+    # pois["views"] = pois["enwiki"].map(lambda t: enwiki_views(t) if isinstance(t, str) else 0)
+    # pois["score"] = 1 + np.log1p(pois["sitelinks"]) + 0.5 * np.log10(1 + pois["views"])
+    cols = ["name", "sitelinks", "views"]
+    # print(pois.sort_values("sitelinks", ascending=False)[cols].head(20))
+    # print(pois.sort_values("views", ascending=False)[cols].head(20))
+    return pois
+
+def wikidata_types(qids):
+    """{qid: {"types": set of P31 QIDs, "coord": (lat, lon) or None}}"""
+    cache = _load_cache()
+    todo = [q for q in set(qids) if f"info:{q}" not in cache]
+    for i in range(0, len(todo), 100):
+        chunk = todo[i:i + 100]
+        values = " ".join(f"wd:{q}" for q in chunk)
+        query = f"""
+        SELECT ?item ?type ?coord WHERE {{
+          VALUES ?item {{ {values} }}
+          OPTIONAL {{ ?item wdt:P31 ?type }}
+          OPTIONAL {{ ?item wdt:P625 ?coord }}
+        }}"""
+        r = requests.post(SPARQL, data={"query": query}, timeout=60,
+                          headers={**HEADERS, "Accept": "application/sparql-results+json"})
+        r.raise_for_status()
+        found = {q: {"types": set(), "coord": None} for q in chunk}
+        for b in r.json()["results"]["bindings"]:
+            q = b["item"]["value"].rsplit("/", 1)[-1]
+            if q not in found:
+                continue                      # e.g. a merged or redirected item
+            if "type" in b:
+                found[q]["types"].add(b["type"]["value"].rsplit("/", 1)[-1])
+            if "coord" in b and found[q]["coord"] is None:
+                m = re.match(r"Point\(([-\d.eE+]+) ([-\d.eE+]+)\)", b["coord"]["value"])
+                if m:
+                    found[q]["coord"] = (float(m.group(2)), float(m.group(1)))   # WKT is lon lat
+        for q, v in found.items():
+            cache[f"info:{q}"] = {"types": sorted(v["types"]), "coord": v["coord"]}
+        time.sleep(1)
+    _save_cache(cache)
+    return {q: cache[f"info:{q}"] for q in qids if f"info:{q}" in cache}
+
+
+def haversine_km(lat1, lon1, lat2, lon2):
+    p1, p2 = radians(lat1), radians(lat2)
+    a = sin((p2 - p1) / 2) ** 2 + cos(p1) * cos(p2) * sin(radians(lon2 - lon1) / 2) ** 2
+    return 6371 * 2 * asin(sqrt(a))
