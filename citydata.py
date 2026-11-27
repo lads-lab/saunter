@@ -52,7 +52,6 @@ def _osmium(*args):
 
 
 def _pick_extract(bounds):
-    """One extract -> use it. Several -> smallest whose header bbox contains the place."""
     pbfs = sorted(EXTRACTS.glob("*.osm.pbf"))
     if not pbfs:
         raise FileNotFoundError(f"No .osm.pbf files in {EXTRACTS}")
@@ -79,7 +78,6 @@ def _pick_extract(bounds):
 
 
 def load_city(place, pbf=None, force=False):
-    """Return (walk_graph, pois_gdf) for `place`, building and caching on first use."""
     slug = re.sub(r"[^a-z0-9]+", "-", place.lower()).strip("-")
     out = CITIES / slug
     graph_f, pois_f = out / "walk.graphml", out / "pois.parquet"
@@ -90,7 +88,6 @@ def load_city(place, pbf=None, force=False):
         raise RuntimeError("osmium-tool not found on PATH")
     out.mkdir(parents=True, exist_ok=True)
 
-    # 1. Place boundary (one Nominatim request, then cached)
     boundary_f = out / "boundary.geojson"
     if boundary_f.exists():
         geom = shape(json.loads(boundary_f.read_text()))
@@ -100,7 +97,6 @@ def load_city(place, pbf=None, force=False):
             raise ValueError(f"{place!r} resolved to a {geom.geom_type}, not an area; make the query more specific")
         boundary_f.write_text(json.dumps(geom.__geo_interface__))
 
-    # 2. Cut the city out of the regional extract, then split into network and POIs
     pbf = Path(pbf) if pbf else _pick_extract(geom.bounds)
     city_pbf = out / "city.osm.pbf"
     _osmium("extract", "-p", boundary_f, "-s", "smart", pbf, "-o", city_pbf, "--overwrite")
@@ -111,7 +107,6 @@ def load_city(place, pbf=None, force=False):
             "-o", out / "pois.osm.pbf", "--overwrite")
     _osmium("cat", out / "pois.osm.pbf", "-o", out / "pois.osm", "--overwrite")
 
-    # 3. Walking graph: load raw, apply the walk filter, then simplify
     G = ox.graph.graph_from_xml(str(out / "highways.osm"),
                                 bidirectional=True, simplify=False, retain_all=True)
     G.remove_edges_from([(u, v, k) for u, v, k, d in G.edges(keys=True, data=True)
@@ -121,7 +116,6 @@ def load_city(place, pbf=None, force=False):
     G = ox.simplification.simplify_graph(G)
     ox.save_graphml(G, graph_f)
 
-    # 4. POIs
     pois = ox.features.features_from_xml(str(out / "pois.osm"), tags=POI_TAGS)
     pois = pois.drop(columns=[c for c in ("nodes", "members") if c in pois.columns])
     pois = pois.reset_index()
