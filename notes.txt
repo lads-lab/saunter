@@ -2,3 +2,14 @@
 - Began doing some basic testing with OSMnx and Overpass API in Jupyter. Noticed that the public endpoint is congested and probably should take a different approach. 
 - Investigated how complex self-hosting will be. End goal is a web service (probably running on saunter.campbellbjoseph.com or something). Load city bundle, pass city start point, time. Reverse proxy to protect backend. 
 - Estimated total time: 150hrs
+
+11/26/26:
+- Reminded myself of what we are trying to accomplish (`conda activate ox` to start lol)
+- Downloaded city bundles from https://download.geofabrik.de/ into ./data/extracts
+- Used script citydata.py to pull data to do (mostly) offline, not dependent on main osmnx endpoint
+- Began investigating simple approaches to determining points of interest, latest work is using wiki article links
+- TODOS:
+    - Find a way to include wiki analysis in preprocessing per city
+    - Begin working on the actual algorithm for creating the path around the town
+    - Package this into single API call
+    - Offload data/ onto server instead of local hosting
