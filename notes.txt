@@ -18,4 +18,9 @@
 - Added pois_scoring() 
 - Fixed issue with people being assigned to monuments
 - Still need to address duplicates
-- 
+
+11/28/26: 
+- Made some progress with duplicates
+- Moved everything to the single script python file
+- Now just call poi_scoring() and plot() 
+- TODO: start the actual routing
