@@ -213,8 +213,10 @@ def pois_scoring(G, pois):
     pois = dedupe_by_qid(pois)
     pois["sitelinks"] = pois["wikidata"].map(lambda q: stats.get(q, {}).get("sitelinks", 0)).where(pois.wd_ok, 0)
     pois["enwiki"] = pois["wikidata"].map(lambda q: stats.get(q, {}).get("enwiki")).where(pois.wd_ok)
+    has = lambda col: pois[col].notna() if col in pois else False
+    pois = pois[has("enwiki")]
     pois["views"] = pois["enwiki"].map(lambda t: enwiki_views(t) if isinstance(t, str) else 0)
-    pois["score"] = 1 + np.log1p(pois["sitelinks"]) + 0.5 * np.log10(1 + pois["views"])
+    pois["score"] = 1 + np.log1p(5*pois["sitelinks"]) + 0.5 * np.log10(1 + 5*pois["views"])
 
     return pois
 
@@ -282,7 +284,7 @@ def zoom_to(ax, df, pad_frac=0.15, min_span=0.004):
     ax.set_xlim(cx - dx * (0.5 + pad_frac), cx + dx * (1.5 + pad_frac))
     ax.set_ylim(cy - dy * (0.5 + pad_frac), cy + dy * (0.5 + pad_frac))
 
-def plot(G, pois, n=10, zoom=True, annotate=False):
+def plot(G, pois, start=None, n=10, zoom=True, annotate=False):
     fig, ax = ox.plot_graph(
         G,
         node_size=0,
@@ -300,3 +302,5 @@ def plot(G, pois, n=10, zoom=True, annotate=False):
         for rank, (_, row) in enumerate(top.iterrows(), start=1):
             ax.annotate(f"{rank}. {row['enwiki']}", (row["lon"], row["lat"]),
                 xytext=(4, 4), textcoords="offset points", fontsize=8, zorder=4)
+    if start:
+        ax.scatter(start[1], start[0], c="blue")
