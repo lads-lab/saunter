@@ -202,27 +202,20 @@ def pois_scoring(G, pois):
         if i is None:
             return False
         if set(i["types"]) & BAD_TYPES:
-            return False                          # points at a person, not a place
+            return False
         if i["coord"] and haversine_km(row["lat"], row["lon"], *i["coord"]) > max_km:
-            return False                          # Wikidata says it's somewhere else
+            return False
         return True
 
     # print(stats)
     pois["wd_ok"] = pois.apply(wikidata_ok, axis=1)
     stats = wikidata_stats(pois.loc[pois.wd_ok, "wikidata"].tolist())
+    pois = dedupe_by_qid(pois)
     pois["sitelinks"] = pois["wikidata"].map(lambda q: stats.get(q, {}).get("sitelinks", 0)).where(pois.wd_ok, 0)
     pois["enwiki"] = pois["wikidata"].map(lambda q: stats.get(q, {}).get("enwiki")).where(pois.wd_ok)
     pois["views"] = pois["enwiki"].map(lambda t: enwiki_views(t) if isinstance(t, str) else 0)
     pois["score"] = 1 + np.log1p(pois["sitelinks"]) + 0.5 * np.log10(1 + pois["views"])
 
-    
-    # pois["sitelinks"] = pois["wikidata"].map(lambda q: stats.get(q, {}).get("sitelinks", 0))
-    # pois["enwiki"] = pois["wikidata"].map(lambda q: stats.get(q, {}).get("enwiki"))
-    # pois["views"] = pois["enwiki"].map(lambda t: enwiki_views(t) if isinstance(t, str) else 0)
-    # pois["score"] = 1 + np.log1p(pois["sitelinks"]) + 0.5 * np.log10(1 + pois["views"])
-    cols = ["name", "sitelinks", "views"]
-    # print(pois.sort_values("sitelinks", ascending=False)[cols].head(20))
-    # print(pois.sort_values("views", ascending=False)[cols].head(20))
     return pois
 
 def wikidata_types(qids):
@@ -263,3 +256,47 @@ def haversine_km(lat1, lon1, lat2, lon2):
     p1, p2 = radians(lat1), radians(lat2)
     a = sin((p2 - p1) / 2) ** 2 + cos(p1) * cos(p2) * sin(radians(lon2 - lon1) / 2) ** 2
     return 6371 * 2 * asin(sqrt(a))
+
+def dedupe_by_qid(pois, max_dist_m=300):
+    pois = pois.copy()
+    pois["_richness"] = pois.notna().sum(axis=1)
+    has_q = pois["wikidata"].notna() & pois["wd_ok"]
+
+    keep_idx = list(pois.index[~has_q])              
+    for _, g in pois[has_q].groupby("wikidata"):
+        kept = []                                 
+        for idx, row in g.sort_values("_richness", ascending=False).iterrows():
+            if all(haversine_km(row["lat"], row["lon"], la, lo) * 1000 > max_dist_m
+                   for _, la, lo in kept):
+                kept.append((idx, row["lat"], row["lon"]))
+        keep_idx += [i for i, _, _ in kept]
+
+    return pois.loc[keep_idx].drop(columns="_richness").sort_index()
+
+def zoom_to(ax, df, pad_frac=0.15, min_span=0.004):
+    minx, maxx = df["lon"].min(), df["lon"].max()
+    miny, maxy = df["lat"].min(), df["lat"].max()
+    dx = max(maxx - minx, min_span)          
+    dy = max(maxy - miny, min_span)          
+    cx, cy = (minx + maxx) / 2, (miny + maxy) / 2
+    ax.set_xlim(cx - dx * (0.5 + pad_frac), cx + dx * (1.5 + pad_frac))
+    ax.set_ylim(cy - dy * (0.5 + pad_frac), cy + dy * (0.5 + pad_frac))
+
+def plot(G, pois, n=10, zoom=True, annotate=False):
+    fig, ax = ox.plot_graph(
+        G,
+        node_size=0,
+        edge_color="#cccccc",
+        edge_linewidth=0.8,
+        bgcolor="white",
+        show=False,
+        close=False,
+    )
+    top = pois.nlargest(n, "score")
+    if zoom:
+        zoom_to(ax, top)
+    top.plot(ax=ax, color="crimson", markersize=40, zorder=3)
+    if annotate:
+        for rank, (_, row) in enumerate(top.iterrows(), start=1):
+            ax.annotate(f"{rank}. {row['enwiki']}", (row["lon"], row["lat"]),
+                xytext=(4, 4), textcoords="offset points", fontsize=8, zorder=4)
