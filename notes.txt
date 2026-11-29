@@ -24,3 +24,10 @@
 - Moved everything to the single script python file
 - Now just call poi_scoring() and plot() 
 - TODO: start the actual routing
+
+11/29/26:
+- Initial work with distance calculation and deduping
+- Created initial routes and algorithms 
+- Worked on better scoring
+- TODO: pull in more sources of scoring
+- TODO: improve routing algorithm
